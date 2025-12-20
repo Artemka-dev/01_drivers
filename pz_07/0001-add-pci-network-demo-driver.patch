@@ -1,0 +1,197 @@
+From b2501a95b7d0263c94650bd6e35c6a3369925857 Mon Sep 17 00:00:00 2001
+From: Artem <artem.gorbachev25@gmail.com>
+Date: Sat, 20 Dec 2025 21:43:52 +0000
+Subject: [PATCH] add pci network demo driver
+
+Signed-off-by: Artem <artem.gorbachev25@gmail.com>
+---
+ drivers/net/ethernet/Kconfig             |   1 +
+ drivers/net/ethernet/Makefile            |   1 +
+ drivers/net/ethernet/mydriver/Kconfig    |   6 +
+ drivers/net/ethernet/mydriver/Makefile   |   1 +
+ drivers/net/ethernet/mydriver/mymodule.c | 133 +++++++++++++++++++++++
+ 5 files changed, 142 insertions(+)
+ create mode 100644 drivers/net/ethernet/mydriver/Kconfig
+ create mode 100644 drivers/net/ethernet/mydriver/Makefile
+ create mode 100644 drivers/net/ethernet/mydriver/mymodule.c
+
+diff --git a/drivers/net/ethernet/Kconfig b/drivers/net/ethernet/Kconfig
+index 5a274b99f299..3aa0d932e9b6 100644
+--- a/drivers/net/ethernet/Kconfig
++++ b/drivers/net/ethernet/Kconfig
+@@ -192,5 +192,6 @@ source "drivers/net/ethernet/wangxun/Kconfig"
+ source "drivers/net/ethernet/wiznet/Kconfig"
+ source "drivers/net/ethernet/xilinx/Kconfig"
+ source "drivers/net/ethernet/xircom/Kconfig"
++source "drivers/net/ethernet/mydriver/Kconfig"
+ 
+ endif # ETHERNET
+diff --git a/drivers/net/ethernet/Makefile b/drivers/net/ethernet/Makefile
+index 0d872d4efcd1..ddc38d2208f2 100644
+--- a/drivers/net/ethernet/Makefile
++++ b/drivers/net/ethernet/Makefile
+@@ -104,3 +104,4 @@ obj-$(CONFIG_NET_VENDOR_XILINX) += xilinx/
+ obj-$(CONFIG_NET_VENDOR_XIRCOM) += xircom/
+ obj-$(CONFIG_NET_VENDOR_SYNOPSYS) += synopsys/
+ obj-$(CONFIG_NET_VENDOR_PENSANDO) += pensando/
++obj-$(CONFIG_MYDRIVER) += mydriver/
+diff --git a/drivers/net/ethernet/mydriver/Kconfig b/drivers/net/ethernet/mydriver/Kconfig
+new file mode 100644
+index 000000000000..5a6b64ce456e
+--- /dev/null
++++ b/drivers/net/ethernet/mydriver/Kconfig
+@@ -0,0 +1,6 @@
++config MYDRIVER
++        tristate "My PCI Network Driver"
++        depends on PCI
++        help
++          Простой учебный PCI сетевой драйвер.
++          Реализует probe/remove, чтение MAC-адреса
+diff --git a/drivers/net/ethernet/mydriver/Makefile b/drivers/net/ethernet/mydriver/Makefile
+new file mode 100644
+index 000000000000..8f7df57ed746
+--- /dev/null
++++ b/drivers/net/ethernet/mydriver/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_MYDRIVER) += pci_net_driver.o
+diff --git a/drivers/net/ethernet/mydriver/mymodule.c b/drivers/net/ethernet/mydriver/mymodule.c
+new file mode 100644
+index 000000000000..ad971b18f3bd
+--- /dev/null
++++ b/drivers/net/ethernet/mydriver/mymodule.c
+@@ -0,0 +1,133 @@
++#include <linux/module.h>
++#include <linux/kernel.h>
++#include <linux/pci.h>
++#include <linux/netdevice.h>
++#include <linux/etherdevice.h>
++
++/* --- MAC-адрес для интерфейса --- */
++static unsigned char my_mac_addr[ETH_ALEN] = {
++    0x02, 0x12, 0x34, 0x56, 0x78, 0x9A
++};
++
++/* --- Глобальный указатель на net_device --- */
++static struct net_device *my_netdev;
++
++/* --- Прототип функций сетевого интерфейса --- */
++static int my_net_open(struct net_device *dev)
++{
++    pr_info("интерфейс %s открыт\n", dev->name);
++    netif_start_queue(dev);
++    return 0;
++}
++
++static int my_net_stop(struct net_device *dev)
++{
++    pr_info("интерфейс %s остановлен\n", dev->name);
++    netif_stop_queue(dev);
++    return 0;
++}
++
++static netdev_tx_t my_net_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++    pr_info("получен пакет на отправку, длина = %u байт\n", skb->len);
++
++    dev_kfree_skb(skb);              // освобождаем пакет
++    dev->stats.tx_packets++;          // увеличиваем счётчик пакетов
++    dev->stats.tx_bytes += skb->len;  // увеличиваем счётчик байт
++    return NETDEV_TX_OK;
++}
++
++/* --- Структура net_device_ops --- */
++static const struct net_device_ops my_netdev_ops = {
++    .ndo_open       = my_net_open,
++    .ndo_stop       = my_net_stop,
++    .ndo_start_xmit = my_net_xmit,
++};
++
++/* --- Настройка интерфейса --- */
++static void my_net_setup(struct net_device *dev)
++{
++    ether_setup(dev);                 // базовая настройка Ethernet
++    dev->netdev_ops = &my_netdev_ops;
++    dev->flags |= IFF_NOARP;          // отключаем ARP
++    eth_hw_addr_set(dev, my_mac_addr); // устанавливаем MAC-адрес
++}
++
++/* --- PCI device ID таблица --- */
++static const struct pci_device_id my_pci_ids[] = {
++    { PCI_DEVICE(0x8086, 0x100e) }, // пример VendorID:DeviceID
++    { 0, }
++};
++MODULE_DEVICE_TABLE(pci, my_pci_ids);
++
++/* --- PCI probe --- */
++static int my_pci_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
++{
++    int ret;
++
++    pr_info("PCI драйвер: найдено устройство %04x:%04x\n", pdev->vendor, pdev->device);
++
++    /* Включаем устройство */
++    ret = pci_enable_device(pdev);
++    if (ret) {
++        pr_err("PCI: Не удалось включить устройство\n");
++        return ret;
++    }
++
++    /* Инициализация сетевого интерфейса */
++    my_netdev = alloc_netdev(0, "mynet%d", NET_NAME_UNKNOWN, my_net_setup);
++    if (!my_netdev) {
++        pr_err("PCI: Не удалось выделить net_device\n");
++        pci_disable_device(pdev);
++        return -ENOMEM;
++    }
++
++    /* Регистрация интерфейса */
++    ret = register_netdev(my_netdev);
++    if (ret) {
++        pr_err("PCI: Не удалось зарегистрировать net_device\n");
++        free_netdev(my_netdev);
++        pci_disable_device(pdev);
++        return ret;
++    }
++
++    /* Сохраняем указатель на net_device для remove */
++    pci_set_drvdata(pdev, my_netdev);
++
++    /* Вывод MAC-адреса */
++    pr_info("PCI: MAC-адрес устройства: %pM\n", my_netdev->dev_addr);
++
++    pr_info("PCI: Сетевой интерфейс успешно инициализирован\n");
++    return 0;
++}
++
++/* --- PCI remove --- */
++static void my_pci_remove(struct pci_dev *pdev)
++{
++    struct net_device *dev = pci_get_drvdata(pdev);
++
++    pr_info("PCI драйвер: удаляем устройство %04x:%04x\n", pdev->vendor, pdev->device);
++
++    if (dev) {
++        unregister_netdev(dev);
++        free_netdev(dev);
++    }
++
++    pci_disable_device(pdev);
++}
++
++/* --- Структура PCI драйвера --- */
++static struct pci_driver my_pci_driver = {
++    .name = "my_pci_net",
++    .id_table = my_pci_ids,
++    .probe = my_pci_probe,
++    .remove = my_pci_remove,
++};
++
++/* --- Регистрация PCI драйвера --- */
++module_pci_driver(my_pci_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Student");
++MODULE_DESCRIPTION("PCI драйвер с интеграцией виртуального сетевого интерфейса");
++
+-- 
+2.43.0
